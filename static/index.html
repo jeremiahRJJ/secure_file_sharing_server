@@ -1,0 +1,447 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Secure File Server - Minimal UI</title>
+  <style>
+    body { font-family: system-ui, Arial; max-width: 980px; margin: 24px auto; padding: 0 16px; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; }
+    .card { border: 1px solid #ddd; border-radius: 10px; padding: 12px; margin: 10px 0; }
+    input, button { padding: 8px; margin: 4px 0; }
+    button { cursor: pointer; }
+    code, pre { background:#f6f6f6; padding:8px; border-radius:8px; overflow:auto; }
+    .ok { color: #0a7; } .bad { color:#c33; }
+  </style>
+</head>
+<body>
+  <h2>Secure File Server - Minimal UI</h2>
+  <div class="card">
+    <div>Base URL: <code id="baseUrl"></code></div>
+    <div>Status: <span id="status">ready</span></div>
+    <div>Access token length: <span id="atLen">0</span> | Refresh token: <span id="rtLen">0</span></div>
+    <button onclick="clearTokens()">Clear tokens</button>
+    <button onclick="runDemoTests()">Run Demo Tests</button>
+  </div>
+
+  <div class="card">
+    <h3>Register</h3>
+    <div class="row">
+      <input id="regUser" placeholder="username (3..32)" />
+      <input id="regPass" placeholder="password" type="password" />
+      <button onclick="register()">Register</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Login</h3>
+    <div class="row">
+      <input id="logUser" placeholder="username" />
+      <input id="logPass" placeholder="password" type="password" />
+      <button onclick="login()">Login</button>
+      <button onclick="me()">GET /me</button>
+      <button onclick="logoutAll()">POST /logout_all</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Refresh token rotation</h3>
+    <button onclick="refreshToken()">POST /token/refresh</button>
+    <button onclick="logoutRefresh()">POST /logout (revoke current refresh)</button>
+  </div>
+
+  <div class="card">
+    <h3>Upload</h3>
+    <input id="fileInput" type="file" />
+    <button onclick="upload()">Upload</button>
+    <div>Last file id: <code id="lastFileId">-</code></div>
+  </div>
+
+  <div class="card">
+    <h3>Download (private)</h3>
+    <div class="row">
+      <input id="dlId" placeholder="file id" style="min-width:420px" />
+      <button onclick="downloadPrivate()">Download</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Public toggle + download</h3>
+    <div class="row">
+      <input id="pubId" placeholder="file id" style="min-width:420px" />
+      <button onclick="makePublic()">Make public</button>
+      <button onclick="makePrivate()">Make private</button>
+      <button onclick="downloadPublic()">Download public</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Share + revoke share</h3>
+    <div class="row">
+      <input id="shareId" placeholder="file id" style="min-width:420px" />
+      <input id="shareUser" placeholder="username to share with" />
+      <button onclick="share()">Share</button>
+      <button onclick="revokeShare()">Revoke share</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Output</h3>
+    <pre id="out"></pre>
+  </div>
+
+<script>
+  const BASE = window.location.origin;
+  document.getElementById("baseUrl").textContent = BASE;
+
+  function setStatus(msg, ok=true) {
+    const el = document.getElementById("status");
+    el.textContent = msg;
+    el.className = ok ? "ok" : "bad";
+  }
+  function out(obj) {
+    document.getElementById("out").textContent =
+      (typeof obj === "string") ? obj : JSON.stringify(obj, null, 2);
+  }
+
+  function getAccess() { return localStorage.getItem("access_token") || ""; }
+  function getRefresh(){ return localStorage.getItem("refresh_token") || ""; }
+  function setTokens(a,r){
+    if (a !== undefined) localStorage.setItem("access_token", a);
+    if (r !== undefined) localStorage.setItem("refresh_token", r);
+    document.getElementById("atLen").textContent = (getAccess() || "").length;
+    document.getElementById("rtLen").textContent = (getRefresh() || "").length ? "(set)" : "0";
+  }
+  function clearTokens(){
+    localStorage.removeItem("access_token");
+    localStorage.removeItem("refresh_token");
+    setTokens("", "");
+    setStatus("tokens cleared");
+    out("");
+  }
+  setTokens(getAccess(), getRefresh());
+
+  async function api(path, opts={}) {
+    const headers = opts.headers || {};
+    headers["Accept"] = "application/json";
+    if (!opts.noAuth) {
+      const a = getAccess();
+      if (a) headers["Authorization"] = "Bearer " + a;
+    }
+    opts.headers = headers;
+    const res = await fetch(BASE + path, opts);
+    const ct = res.headers.get("content-type") || "";
+    let body;
+    if (ct.includes("application/json")) body = await res.json();
+    else body = await res.text();
+    if (!res.ok) throw body;
+    return body;
+  }
+
+  async function register(){
+    try{
+      const username = document.getElementById("regUser").value.trim();
+      const password = document.getElementById("regPass").value;
+      const r = await api("/register", {
+        method:"POST",
+        headers: { "Content-Type":"application/json" },
+        body: JSON.stringify({ username, password }),
+        noAuth: true
+      });
+      setStatus("register ok");
+      out(r);
+    } catch(e){ setStatus("register failed", false); out(e); }
+  }
+
+  async function login(){
+    try{
+      const username = document.getElementById("logUser").value.trim();
+      const password = document.getElementById("logPass").value;
+      const r = await api("/login", {
+        method:"POST",
+        headers: { "Content-Type":"application/json" },
+        body: JSON.stringify({ username, password }),
+        noAuth: true
+      });
+      setTokens(r.access_token, r.refresh_token);
+      setStatus("login ok");
+      out(r);
+    } catch(e){ setStatus("login failed", false); out(e); }
+  }
+
+  async function me(){
+    try{
+      const r = await api("/me", { method:"GET" });
+      setStatus("/me ok");
+      out(r);
+    } catch(e){ setStatus("/me failed", false); out(e); }
+  }
+
+  async function logoutAll(){
+    try{
+      const r = await api("/logout_all", { method:"POST" });
+      setStatus("logout_all ok");
+      out(r);
+    } catch(e){ setStatus("logout_all failed", false); out(e); }
+  }
+
+  async function refreshToken(){
+    try{
+      const rt = getRefresh();
+      if (!rt) { setStatus("no refresh token", false); return; }
+      const r = await api("/token/refresh", {
+        method:"POST",
+        headers: { "Content-Type":"application/json" },
+        body: JSON.stringify({ refresh_token: rt }),
+        noAuth: true
+      });
+      setTokens(r.access_token, r.refresh_token);
+      setStatus("refresh ok");
+      out(r);
+    } catch(e){ setStatus("refresh failed", false); out(e); }
+  }
+
+  async function logoutRefresh(){
+    try{
+      const rt = getRefresh();
+      if (!rt) { setStatus("no refresh token", false); return; }
+      const r = await api("/logout", {
+        method:"POST",
+        headers: { "Content-Type":"application/json" },
+        body: JSON.stringify({ refresh_token: rt }),
+        noAuth: true
+      });
+      // refresh token revoked; keep access token unless you want to clear it
+      localStorage.removeItem("refresh_token");
+      setTokens(getAccess(), "");
+      setStatus("logout (refresh revoke) ok");
+      out(r);
+    } catch(e){ setStatus("logout failed", false); out(e); }
+  }
+
+  async function upload(){
+    try{
+      const f = document.getElementById("fileInput").files[0];
+      if (!f) { setStatus("choose a file first", false); return; }
+      const fd = new FormData();
+      fd.append("file", f);
+      const res = await fetch(BASE + "/file/upload", {
+        method: "POST",
+        headers: { "Authorization": "Bearer " + getAccess() },
+        body: fd
+      });
+      const j = await res.json();
+      if (!res.ok) throw j;
+      document.getElementById("lastFileId").textContent = j.id;
+      document.getElementById("dlId").value = j.id;
+      document.getElementById("pubId").value = j.id;
+      document.getElementById("shareId").value = j.id;
+      setStatus("upload ok");
+      out(j);
+    } catch(e){ setStatus("upload failed", false); out(e); }
+  }
+
+  async function downloadBlob(url, headers, filename){
+    const res = await fetch(url, { headers });
+    if (!res.ok) {
+      const ct = res.headers.get("content-type") || "";
+      const body = ct.includes("application/json") ? await res.json() : await res.text();
+      throw body;
+    }
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+
+  async function downloadPrivate(){
+    try{
+      const id = document.getElementById("dlId").value.trim();
+      await downloadBlob(BASE + "/file/" + id, { "Authorization":"Bearer " + getAccess() }, "download_" + id);
+      setStatus("private download ok");
+      out("download started");
+    } catch(e){ setStatus("private download failed", false); out(e); }
+  }
+
+  async function makePublic(){
+    try{
+      const id = document.getElementById("pubId").value.trim();
+      const r = await api("/file/" + id + "/public", { method:"POST" });
+      setStatus("made public");
+      out(r);
+    } catch(e){ setStatus("make public failed", false); out(e); }
+  }
+
+  async function makePrivate(){
+    try{
+      const id = document.getElementById("pubId").value.trim();
+      const r = await api("/file/" + id + "/public", { method:"DELETE" });
+      setStatus("made private");
+      out(r);
+    } catch(e){ setStatus("make private failed", false); out(e); }
+  }
+
+  async function downloadPublic(){
+    try{
+      const id = document.getElementById("pubId").value.trim();
+      await downloadBlob(BASE + "/file/public/" + id, {}, "public_" + id);
+      setStatus("public download ok");
+      out("download started");
+    } catch(e){ setStatus("public download failed", false); out(e); }
+  }
+
+  async function share(){
+    try{
+      const id = document.getElementById("shareId").value.trim();
+      const username = document.getElementById("shareUser").value.trim();
+      const r = await api("/file/" + id + "/share", {
+        method:"POST",
+        headers: { "Content-Type":"application/json" },
+        body: JSON.stringify({ username })
+      });
+      setStatus("shared ok");
+      out(r);
+    } catch(e){ setStatus("share failed", false); out(e); }
+  }
+
+  async function revokeShare(){
+    try{
+      const id = document.getElementById("shareId").value.trim();
+      const username = document.getElementById("shareUser").value.trim();
+      const r = await api("/file/" + id + "/share/" + encodeURIComponent(username), { method:"DELETE" });
+      setStatus("revoke share ok");
+      out(r);
+    } catch(e){ setStatus("revoke share failed", false); out(e); }
+  }
+
+  async function runDemoTests(){
+    const log = [];
+    const push = (s)=>{ log.push(s); out(log.join("\n")); };
+
+    try {
+      push("Running demo tests...");
+
+      // 1) /health
+      const h = await fetch(BASE + "/health");
+      if (!h.ok) throw await h.text();
+      push("PASS: /health");
+
+      // 2) Register random user
+      const u = "demo" + Math.floor(Math.random()*9000+1000);
+      const p = "Password123!";
+      let res = await fetch(BASE + "/register", {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({username:u, password:p})
+      });
+      const rj = await res.json().catch(()=> ({}));
+      if (!res.ok) throw rj;
+      push("PASS: /register (" + u + ")");
+
+      // 3) Login
+      res = await fetch(BASE + "/login", {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({username:u, password:p})
+      });
+      const lj = await res.json();
+      if (!res.ok) throw lj;
+      localStorage.setItem("access_token", lj.access_token);
+      localStorage.setItem("refresh_token", lj.refresh_token);
+      push("PASS: /login");
+
+      const access = lj.access_token;
+      const refresh = lj.refresh_token;
+
+      // 4) /me
+      res = await fetch(BASE + "/me", {
+        headers: { "Authorization": "Bearer " + access }
+      });
+      const mj = await res.json();
+      if (!res.ok) throw mj;
+      if (mj.username !== u) throw {error:"/me returned wrong user", got:mj};
+      push("PASS: /me");
+
+      // 5) Upload file
+      const blob = new Blob(["UI TEST - " + new Date().toISOString()], {type:"text/plain"});
+      const fd = new FormData();
+      fd.append("file", blob, "ui_test.txt");
+
+      res = await fetch(BASE + "/file/upload", {
+        method: "POST",
+        headers: { "Authorization": "Bearer " + access },
+        body: fd
+      });
+      const uj = await res.json();
+      if (!res.ok) throw uj;
+      const fid = uj.id;
+      push("PASS: /file/upload => " + fid);
+
+      // 6) Private download (just check status)
+      res = await fetch(BASE + "/file/" + fid, {
+        headers: { "Authorization": "Bearer " + access }
+      });
+      if (!res.ok) throw await res.json();
+      push("PASS: /file/{id} private download");
+
+      // 7) Public toggle ON + public download
+      res = await fetch(BASE + "/file/" + fid + "/public", {
+        method: "POST",
+        headers: { "Authorization": "Bearer " + access }
+      });
+      const pj = await res.json();
+      if (!res.ok) throw pj;
+      push("PASS: make public");
+
+      res = await fetch(BASE + "/file/public/" + fid);
+      if (!res.ok) throw await res.json();
+      push("PASS: public download");
+
+      // 8) Refresh token rotation (old should fail after)
+      res = await fetch(BASE + "/token/refresh", {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({ refresh_token: refresh })
+      });
+      const rr = await res.json();
+      if (!res.ok) throw rr;
+      push("PASS: /token/refresh");
+      const refresh2 = rr.refresh_token;
+
+      // old refresh should be rejected now
+      res = await fetch(BASE + "/token/refresh", {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({ refresh_token: refresh })
+      });
+      if (res.ok) throw {error:"old refresh was accepted (should be rejected)"};
+      push("PASS: old refresh rejected (rotation works)");
+
+      // 9) logout_all
+      res = await fetch(BASE + "/logout_all", {
+        method:"POST",
+        headers: { "Authorization": "Bearer " + rr.access_token }
+      });
+      const lo = await res.json();
+      if (!res.ok) throw lo;
+      push("PASS: /logout_all");
+
+      // refresh2 should now be rejected
+      res = await fetch(BASE + "/token/refresh", {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({ refresh_token: refresh2 })
+      });
+      if (res.ok) throw {error:"refresh token still worked after logout_all"};
+      push("PASS: refresh rejected after logout_all");
+
+      push("\nALL DEMO TESTS PASSED ✅");
+    } catch(e) {
+      push("\nDEMO TESTS FAILED ❌");
+      push(typeof e === "string" ? e : JSON.stringify(e, null, 2));
+    }
+  }
+</script>
+</body>
+</html>
